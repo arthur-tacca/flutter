@@ -177,8 +177,10 @@ TEST(DirectManipulationTest, TestGesture) {
         transform[5] = pan_y;
         return S_OK;
       });
-  EXPECT_CALL(delegate,
-              OnPointerPanZoomUpdate(device_id, pan_x, pan_y, scale, 0));
+  // The gesture is classified as a pinch because its scale is not 1.0, so the
+  // translation reported by DirectManipulation (which is an artifact of
+  // scaling about the gesture's center point) is not forwarded as pan.
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, scale, 0));
   handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
                             (IDirectManipulationContent*)&content);
   EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
@@ -239,10 +241,9 @@ TEST(DirectManipulationTest, TestRounding) {
         return S_OK;
       })
       .RetiresOnSaturation();
-  EXPECT_CALL(delegate,
-              OnPointerPanZoomUpdate(device_id, 4.0, 0, 1.5000001f, 0))
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, 1.5000001f, 0))
       .Times(0);
-  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 4.0, 0, 1.5f, 0))
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, 1.5f, 0))
       .Times(1)
       .RetiresOnSaturation();
   EXPECT_CALL(content, GetContentTransform(_, 6))
@@ -253,11 +254,9 @@ TEST(DirectManipulationTest, TestRounding) {
         return S_OK;
       })
       .RetiresOnSaturation();
-  EXPECT_CALL(delegate,
-              OnPointerPanZoomUpdate(device_id, 2.0, 0, 1.50000065f, 0))
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, 1.50000065f, 0))
       .Times(0);
-  EXPECT_CALL(delegate,
-              OnPointerPanZoomUpdate(device_id, 2.0, 0, 1.50000047f, 0))
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, 1.50000047f, 0))
       .Times(1)
       .RetiresOnSaturation();
   EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
@@ -429,8 +428,9 @@ TEST(DirectManipulationTest, TestGestureWithInitialData) {
         transform[5] = 345.0 + pan_y;
         return S_OK;
       });
-  EXPECT_CALL(delegate,
-              OnPointerPanZoomUpdate(device_id, pan_x, pan_y, scale, 0));
+  // The relative scale is not 1.0, so this is a pinch and pan is frozen at
+  // its initial value.
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, scale, 0));
   handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
                             (IDirectManipulationContent*)&content);
   EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
@@ -450,6 +450,274 @@ TEST(DirectManipulationTest, TestGestureWithInitialData) {
   handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
                                    DIRECTMANIPULATION_READY,
                                    DIRECTMANIPULATION_INERTIA);
+}
+
+// A gesture that only translates (its scale stays 1.0) reports its
+// translation as pan.
+TEST(DirectManipulationTest, TestScrollGesturePassesThroughPan) {
+  MockIDirectManipulationContent content;
+  MockWindowBindingHandlerDelegate delegate;
+  MockIDirectManipulationViewport viewport;
+  const int DISPLAY_WIDTH = 800;
+  const int DISPLAY_HEIGHT = 600;
+  auto owner = std::make_unique<DirectManipulationOwner>(nullptr);
+  owner->SetBindingHandlerDelegate(&delegate);
+  auto handler =
+      fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
+  int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
+  EXPECT_CALL(viewport, GetPrimaryContent(_, _))
+      .WillOnce([&content](REFIID in, void** out) {
+        *out = &content;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 0.0;
+        transform[5] = 0.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(device_id));
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_READY);
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 20.0;
+        transform[5] = 10.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 20.0, 10.0, 1.0f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 45.0;
+        transform[5] = 25.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 45.0, 25.0, 1.0f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
+  EXPECT_CALL(viewport, GetViewportRect(_))
+      .WillOnce([DISPLAY_WIDTH, DISPLAY_HEIGHT](RECT* rect) {
+        rect->left = 0;
+        rect->top = 0;
+        rect->right = DISPLAY_WIDTH;
+        rect->bottom = DISPLAY_HEIGHT;
+        return S_OK;
+      });
+  EXPECT_CALL(viewport, ZoomToRect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, false))
+      .WillOnce(::testing::Return(S_OK));
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_INERTIA,
+                                   DIRECTMANIPULATION_RUNNING);
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_READY,
+                                   DIRECTMANIPULATION_INERTIA);
+}
+
+// Once a gesture's scale deviates from 1.0 it is a pinch until it ends: the
+// reported pan freezes at its pre-pinch value, even if the scale later
+// returns to exactly 1.0.
+TEST(DirectManipulationTest, TestScrollThenPinchFreezesPan) {
+  MockIDirectManipulationContent content;
+  MockWindowBindingHandlerDelegate delegate;
+  MockIDirectManipulationViewport viewport;
+  const int DISPLAY_WIDTH = 800;
+  const int DISPLAY_HEIGHT = 600;
+  auto owner = std::make_unique<DirectManipulationOwner>(nullptr);
+  owner->SetBindingHandlerDelegate(&delegate);
+  auto handler =
+      fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
+  int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
+  EXPECT_CALL(viewport, GetPrimaryContent(_, _))
+      .WillOnce([&content](REFIID in, void** out) {
+        *out = &content;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 0.0;
+        transform[5] = 0.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(device_id));
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_READY);
+  // The gesture starts as a scroll; pan is passed through.
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 20.0;
+        transform[5] = 10.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 20.0, 10.0, 1.0f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  // The scale deviates from 1.0; the gesture becomes a pinch and pan freezes
+  // at its last scroll value rather than reporting the scale-induced
+  // translation.
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.5f;
+        transform[4] = -80.0;
+        transform[5] = -40.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 20.0, 10.0, 1.5f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  // Even if the scale returns to exactly 1.0, the gesture remains a pinch and
+  // pan remains frozen.
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 5.0;
+        transform[5] = 5.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 20.0, 10.0, 1.0f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id));
+  EXPECT_CALL(viewport, GetViewportRect(_))
+      .WillOnce([DISPLAY_WIDTH, DISPLAY_HEIGHT](RECT* rect) {
+        rect->left = 0;
+        rect->top = 0;
+        rect->right = DISPLAY_WIDTH;
+        rect->bottom = DISPLAY_HEIGHT;
+        return S_OK;
+      });
+  EXPECT_CALL(viewport, ZoomToRect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, false))
+      .WillOnce(::testing::Return(S_OK));
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_INERTIA,
+                                   DIRECTMANIPULATION_RUNNING);
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_READY,
+                                   DIRECTMANIPULATION_INERTIA);
+}
+
+// The pinch classification applies to a single gesture; a new gesture starts
+// unclassified and reports pan again, relative to the transform captured at
+// its start.
+TEST(DirectManipulationTest, TestPinchClassificationResetsOnNewGesture) {
+  MockIDirectManipulationContent content;
+  MockWindowBindingHandlerDelegate delegate;
+  MockIDirectManipulationViewport viewport;
+  auto owner = std::make_unique<DirectManipulationOwner>(nullptr);
+  owner->SetBindingHandlerDelegate(&delegate);
+  auto handler =
+      fml::MakeRefCounted<DirectManipulationEventHandler>(owner.get());
+  int32_t device_id = (int32_t)reinterpret_cast<int64_t>(handler.get());
+  // First gesture: a pinch.
+  EXPECT_CALL(viewport, GetPrimaryContent(_, _))
+      .WillOnce([&content](REFIID in, void** out) {
+        *out = &content;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.0f;
+        transform[4] = 0.0;
+        transform[5] = 0.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(device_id))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_READY);
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.5f;
+        transform[4] = -300.0;
+        transform[5] = -200.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 0, 0, 1.5f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  // The gesture ends without inertia, so the content transform is not reset.
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_READY,
+                                   DIRECTMANIPULATION_RUNNING);
+  // Second gesture: a scroll. Its baseline is the residual transform of the
+  // first gesture and its pan is reported.
+  EXPECT_CALL(viewport, GetPrimaryContent(_, _))
+      .WillOnce([&content](REFIID in, void** out) {
+        *out = &content;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.5f;
+        transform[4] = -300.0;
+        transform[5] = -200.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomStart(device_id))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_RUNNING,
+                                   DIRECTMANIPULATION_READY);
+  EXPECT_CALL(content, GetContentTransform(_, 6))
+      .WillOnce([](float* transform, DWORD size) {
+        transform[0] = 1.5f;
+        transform[4] = -280.0;
+        transform[5] = -190.0;
+        return S_OK;
+      })
+      .RetiresOnSaturation();
+  EXPECT_CALL(delegate, OnPointerPanZoomUpdate(device_id, 20.0, 10.0, 1.0f, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnContentUpdated((IDirectManipulationViewport*)&viewport,
+                            (IDirectManipulationContent*)&content);
+  EXPECT_CALL(delegate, OnPointerPanZoomEnd(device_id))
+      .Times(1)
+      .RetiresOnSaturation();
+  handler->OnViewportStatusChanged((IDirectManipulationViewport*)&viewport,
+                                   DIRECTMANIPULATION_READY,
+                                   DIRECTMANIPULATION_RUNNING);
 }
 
 }  // namespace testing

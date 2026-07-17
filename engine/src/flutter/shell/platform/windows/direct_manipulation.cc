@@ -5,6 +5,7 @@
 #include "flutter/fml/logging.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "flutter/shell/platform/windows/direct_manipulation.h"
 #include "flutter/shell/platform/windows/flutter_window.h"
@@ -26,6 +27,22 @@
   }
 
 namespace flutter {
+
+namespace {
+
+// Returns true if `f1` and `f2` are approximately equal, using a tolerance
+// scaled by the magnitude of the values. DirectManipulation can report scale
+// factors that deviate from 1.0 by a tiny amount during gestures that the user
+// intends as pure panning; those must not be classified as pinches. The
+// tolerance matches the one used by Chromium's DirectManipulation handler.
+bool FloatEquals(float f1, float f2) {
+  static constexpr float kEpsilonScale = 0.00001f;
+  return std::fabs(f1 - f2) <
+         kEpsilonScale *
+             std::fmax(std::fmax(std::fabs(f1), std::fabs(f2)), kEpsilonScale);
+}
+
+}  // namespace
 
 int32_t DirectManipulationEventHandler::GetDeviceId() {
   return (int32_t)reinterpret_cast<int64_t>(this);
@@ -85,6 +102,14 @@ HRESULT DirectManipulationEventHandler::OnViewportStatusChanged(
     } else {
       FML_LOG(ERROR) << "GetPrimaryContent failed";
     }
+    // A new gesture is starting; the pan reported to the framework restarts
+    // from zero relative to initial_gesture_data_, and the gesture is not yet
+    // classified as a pinch.
+    gesture_is_pinch_ = false;
+    frozen_pan_x_ = 0.0;
+    frozen_pan_y_ = 0.0;
+    last_pan_x_ = 0.0;
+    last_pan_y_ = 0.0;
     if (owner_->binding_handler_delegate) {
       owner_->binding_handler_delegate->OnPointerPanZoomStart(GetDeviceId());
     }
@@ -145,13 +170,30 @@ HRESULT DirectManipulationEventHandler::OnContentUpdated(
     float scale = data.scale / initial_gesture_data_.scale;
     float pan_x = data.pan_x - initial_gesture_data_.pan_x;
     float pan_y = data.pan_y - initial_gesture_data_.pan_y;
+    // During a pinch, the translation reported by DirectManipulation mostly
+    // consists of the compensation for scaling the content about the gesture's
+    // center point ((1 - scale) * center), not of deliberate panning, and it
+    // can additionally be distorted by the viewport's boundary constraints.
+    // Forwarding it to the framework corrupts the gesture's focal point, which
+    // the framework computes as position + pan. Match other consumers of
+    // DirectManipulation (e.g. Chromium): once the scale of a gesture deviates
+    // from 1.0 the gesture is a pinch until it ends, and the reported pan is
+    // frozen at its pre-pinch value.
+    // See https://github.com/flutter/flutter/issues/136029.
+    if (!gesture_is_pinch_ && !FloatEquals(scale, 1.0f)) {
+      gesture_is_pinch_ = true;
+      frozen_pan_x_ = last_pan_x_;
+      frozen_pan_y_ = last_pan_y_;
+    }
     last_pan_delta_x_ = pan_x - last_pan_x_;
     last_pan_delta_y_ = pan_y - last_pan_y_;
     last_pan_x_ = pan_x;
     last_pan_y_ = pan_y;
     if (owner_->binding_handler_delegate && !during_inertia_) {
+      const float reported_pan_x = gesture_is_pinch_ ? frozen_pan_x_ : pan_x;
+      const float reported_pan_y = gesture_is_pinch_ ? frozen_pan_y_ : pan_y;
       owner_->binding_handler_delegate->OnPointerPanZoomUpdate(
-          GetDeviceId(), pan_x, pan_y, scale, 0);
+          GetDeviceId(), reported_pan_x, reported_pan_y, scale, 0);
     }
   }
   return S_OK;

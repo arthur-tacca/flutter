@@ -137,6 +137,18 @@ class DirectManipulationEventHandler
   float last_pan_y_ = 0.0;
   float last_pan_delta_x_ = 0.0;
   float last_pan_delta_y_ = 0.0;
+  // Whether the current gesture has been classified as a pinch, which happens
+  // as soon as its scale deviates from 1.0. Once classified as a pinch, a
+  // gesture stays a pinch until it ends. While pinching, the pan values
+  // reported to the framework are frozen at frozen_pan_x_/frozen_pan_y_
+  // because the translation reported by DirectManipulation during a pinch is
+  // an artifact of scaling about the gesture's center point rather than
+  // deliberate panning, and would corrupt the gesture's focal point.
+  bool gesture_is_pinch_ = false;
+  // The cumulative pan last reported to the framework before the current
+  // gesture was classified as a pinch.
+  float frozen_pan_x_ = 0.0;
+  float frozen_pan_y_ = 0.0;
 };
 
 }  // namespace flutter
